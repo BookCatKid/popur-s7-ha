@@ -7,10 +7,12 @@ URL); rows below set it through ``Pet.from_json``.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock
 
 import pytest
+import respx
+from homeassistant.components.image import async_get_image
 from homeassistant.const import STATE_UNKNOWN
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
@@ -116,7 +118,32 @@ async def test_signed_url_and_timestamp_follow_the_profile(
     assert entity.image_url == SIGNED_URL
     state = hass.states.get(_image_entity_id(hass))
     assert state is not None
-    assert state.state == datetime.fromtimestamp(BASE_TIME_MS / 1000).isoformat()
+    assert state.state == datetime.fromtimestamp(BASE_TIME_MS / 1000, UTC).isoformat()
+
+
+async def test_avatar_bytes_are_cached_and_refetched(
+    hass: HomeAssistant, popur: FakePopur, setup_entry
+) -> None:
+    coordinator = setup_entry.runtime_data.coordinator
+    _set_profile(popur, avatar_display=SIGNED_URL, gmt_modified=BASE_TIME_MS)
+    await _slow_refresh(hass, coordinator)
+    entity_id = _image_entity_id(hass)
+
+    with respx.mock:
+        first = respx.get(SIGNED_URL).respond(
+            200, headers={"content-type": "image/jpeg"}, content=b"first"
+        )
+        updated = respx.get(NEW_SIGNED_URL).respond(
+            200, headers={"content-type": "image/jpeg"}, content=b"updated"
+        )
+        assert (await async_get_image(hass, entity_id)).content == b"first"
+        assert (await async_get_image(hass, entity_id)).content == b"first"
+        assert first.call_count == 1
+
+        _set_profile(popur, avatar_display=NEW_SIGNED_URL, gmt_modified=BASE_TIME_MS)
+        await _slow_refresh(hass, coordinator)
+        assert (await async_get_image(hass, entity_id)).content == b"updated"
+        assert updated.call_count == 1
 
 
 async def test_changed_avatar_drops_the_cached_image(
@@ -139,7 +166,7 @@ async def test_changed_avatar_drops_the_cached_image(
     assert entity._cached_image is None
     # A new photo moves the state stamp to its profile timestamp.
     assert hass.states.get(_image_entity_id(hass)).state == (
-        datetime.fromtimestamp((BASE_TIME_MS + 60_000) / 1000).isoformat()
+        datetime.fromtimestamp((BASE_TIME_MS + 60_000) / 1000, UTC).isoformat()
     )
 
 
@@ -240,7 +267,7 @@ async def test_pet_arriving_after_setup_gets_an_avatar_entity(
     assert entity_id is not None
     assert _image_entity(hass).image_url == SIGNED_URL
     assert hass.states.get(entity_id).state == (
-        datetime.fromtimestamp(BASE_TIME_MS / 1000).isoformat()
+        datetime.fromtimestamp(BASE_TIME_MS / 1000, UTC).isoformat()
     )
     # The pet device links to the litter box, like the visit entities.
     registry = er.async_get(hass)
