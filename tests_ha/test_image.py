@@ -335,8 +335,17 @@ async def test_profile_edit_does_not_invalidate_the_image(
     assert entity.image_last_updated == initial
 
 
-async def test_old_fetch_cannot_overwrite_updated_avatar(
-    hass: HomeAssistant, popur: FakePopur, setup_entry, monkeypatch
+@pytest.mark.parametrize(
+    ("outcome", "next_url"),
+    [
+        ("success", NEW_AVATAR_URL),
+        ("error", NEW_AVATAR_URL),
+        ("error", NEW_SIGNED_URL),
+        ("empty", NEW_SIGNED_URL),
+    ],
+)
+async def test_avatar_changes_during_fetch(
+    hass: HomeAssistant, popur: FakePopur, setup_entry, monkeypatch, outcome, next_url
 ) -> None:
     coordinator = setup_entry.runtime_data.coordinator
     _set_profile(popur, avatar=RELATIVE_AVATAR, avatar_display=SIGNED_URL, gmt_modified=BASE_TIME_MS)
@@ -349,14 +358,23 @@ async def test_old_fetch_cannot_overwrite_updated_avatar(
         if url == SIGNED_URL:
             started.set()
             await release.wait()
+            if outcome == "error":
+                raise OSError("stale request failed")
+            if outcome == "empty":
+                return None
             return Image("image/jpeg", b"old")
-        assert url == NEW_AVATAR_URL
+        assert url == next_url
         return Image("image/jpeg", b"new")
 
     monkeypatch.setattr(entity, "_async_load_image_from_url", fetch)
     pending = asyncio.create_task(entity.async_image())
     await started.wait()
-    _set_profile(popur, avatar=NEW_AVATAR, avatar_display=NEW_AVATAR_URL, gmt_modified=BASE_TIME_MS + 60_000)
+    _set_profile(
+        popur,
+        avatar=NEW_AVATAR if next_url == NEW_AVATAR_URL else RELATIVE_AVATAR,
+        avatar_display=next_url,
+        gmt_modified=BASE_TIME_MS + 60_000,
+    )
     await _slow_refresh(hass, coordinator)
     release.set()
 
@@ -381,3 +399,17 @@ async def test_removed_pet_becomes_unavailable_and_can_return(
     await _slow_refresh(hass, coordinator)
     assert _image_entity_id(hass) == entity_id
     assert _image_entity(hass).available
+
+
+async def test_current_avatar_fetch_error_propagates(
+    hass: HomeAssistant, popur: FakePopur, setup_entry, monkeypatch
+) -> None:
+    _set_profile(popur, avatar_display=SIGNED_URL)
+    await _slow_refresh(hass, setup_entry.runtime_data.coordinator)
+    entity = _image_entity(hass)
+    fetch = AsyncMock(side_effect=OSError("current request failed"))
+    monkeypatch.setattr(entity, "_async_load_image_from_url", fetch)
+
+    with pytest.raises(OSError, match="current request failed"):
+        await entity.async_image()
+    fetch.assert_awaited_once_with(SIGNED_URL)

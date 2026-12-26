@@ -105,7 +105,13 @@ class PopurPetAvatarImage(PopurPetEntity, ImageEntity):
             while True:
                 key = self._avatar_key
                 url = self.image_url
-                image = await super().async_image()
+                try:
+                    image = await super().async_image()
+                except Exception:
+                    if key == self._avatar_key and url == self.image_url:
+                        raise
+                    # The failed request is obsolete. Try the current profile.
+                    continue
                 if key == self._avatar_key:
                     if image is not None or url == self.image_url:
                         return image
