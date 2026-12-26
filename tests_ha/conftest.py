@@ -6,20 +6,15 @@ coordinator, platforms and entities run for real.
 
 from __future__ import annotations
 
-import sys
 from collections.abc import Callable, Mapping
-from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-# Make ``custom_components`` importable from the repo root.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
 from homeassistant.const import CONF_EMAIL, CONF_PASSWORD
 from homeassistant.core import HomeAssistant
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.popur_s7.const import CONF_INSTALL_ID, DOMAIN
 from pypopur import decode_snapshot
@@ -29,11 +24,6 @@ from pypopur.reads import Pet, PetRecord, PetRecordPage
 DEV_ID = "dev123"
 PET_ID = 7
 BASE_TIME_MS = 1_793_742_868_000
-
-
-@pytest.fixture(autouse=True)
-def auto_enable_custom_integrations(enable_custom_integrations):
-    yield
 
 
 def make_record(
