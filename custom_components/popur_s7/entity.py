@@ -71,10 +71,10 @@ class PopurPetEntity(CoordinatorEntity[PopurCoordinator]):
         super().__init__(coordinator)
         self.device = device
         self.pet_id = pet_id
+        pet = coordinator.data.pets.get(pet_id) if coordinator.data else None
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, f"pet_{pet_id}")},
-            name="Pet",
+            name=pet.name if pet and pet.name else "Pet",
             manufacturer="Popur",
+            via_device_id=via_device_id,
         )
-        if via_device_id:
-            self._attr_device_info["via_device_id"] = via_device_id

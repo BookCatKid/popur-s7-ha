@@ -1,2 +1,2 @@
-pytest-homeassistant-custom-component>=0.13.375
+pytest-homeassistant[bluetooth]
 ruff

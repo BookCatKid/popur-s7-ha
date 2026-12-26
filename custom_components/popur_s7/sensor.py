@@ -16,7 +16,7 @@ from homeassistant.components.sensor import (
 from homeassistant.const import EntityCategory, UnitOfMass, UnitOfTime
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
-from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from pypopur.models import (
     BinStatus,
@@ -212,7 +212,7 @@ DEVICE_SENSORS: tuple[PopurSensorDescription, ...] = (
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: PopurConfigEntry,
-    async_add_entities: AddEntitiesCallback,
+    async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     data = entry.runtime_data
     coordinator = data.coordinator
@@ -347,10 +347,6 @@ class PopurPetSensor(PopurPetEntity, SensorEntity):
         super().__init__(coordinator, device, pet_id, via_device_id)
         self.entity_description = description
         self._attr_unique_id = f"pet_{pet_id}_{description.key}"
-        if coordinator.data is not None:
-            pet = coordinator.data.pets.get(pet_id)
-            if pet is not None:
-                self._attr_device_info["name"] = pet.name
 
     @property
     def _visit(self):

@@ -15,7 +15,7 @@ from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
-from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from pypopur.activity import ACTIVITY_EVENT_TYPES, FAULT_EVENT_TYPES, ActivityEvent
 
@@ -27,7 +27,7 @@ from .entity import PopurEntity, PopurPetEntity
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: PopurConfigEntry,
-    async_add_entities: AddEntitiesCallback,
+    async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     data = entry.runtime_data
     coordinator = data.coordinator
@@ -126,10 +126,6 @@ class PopurPetVisitEvent(PopurPetEntity, EventEntity):
         super().__init__(coordinator, device, pet_id, via_device_id)
         self._attr_event_types = [EVENT_TYPE_VISIT_RECORDED]
         self._attr_unique_id = f"pet_{pet_id}_visit"
-        if coordinator.data is not None:
-            pet = coordinator.data.pets.get(pet_id)
-            if pet is not None:
-                self._attr_device_info["name"] = pet.name
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()

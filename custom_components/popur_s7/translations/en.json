@@ -57,6 +57,9 @@
       "pet_last_visit_duration": { "name": "Last visit duration" },
       "pet_last_visit": { "name": "Last visit" }
     },
+    "image": {
+      "pet_avatar": { "name": "Avatar" }
+    },
     "binary_sensor": {
       "bin_full": { "name": "Waste drawer full" },
       "cat_present": { "name": "Cat present" },
