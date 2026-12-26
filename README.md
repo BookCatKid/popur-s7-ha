@@ -20,8 +20,8 @@ Controls the Popur S7 via LAN (preferred) and cloud (fallback/settings/pets). Bu
 
 - **Local-first** — LAN control over TCP:6668 (Tuya protocol 3.5); routine polling never touches Tuya's servers
 - **Real-time events** — MQTT push for instant state updates and event entities for activity, faults and pet visits
-- **Pet tracking** — per-pet weight, visit duration, and last-visit sensors, plus the profile photo as an image entity
-- **Full entity coverage** — 18 sensors, 5 binary sensors, 2 event entities, 19 switches, 14 buttons, 3 selects, 5 numbers per device; 3 sensors and 1 avatar image per pet
+- **Pet tracking** — per-pet weight, visit duration, last-visit sensors, and profile photos
+- **Full entity coverage** — 18 sensors, 5 binary sensors, 2 event entities, 19 switches, 14 buttons, 3 selects, 5 numbers per device
 - **Cloud fallback** — automatic fallback to cloud APIs when LAN is unreachable; settings DPs and pet data always via cloud
 - **Auto-discovery** — finds the S7 on the LAN via ARP MAC match + port scan; optional explicit host override
 
@@ -83,17 +83,10 @@ Calibration level, device color, reshuffle oscillation.
 
 Clean delay (1–60), radar sensitivity (1–10), radar range (1–5), smooth spread (2–7), cycle count (1–10).
 
-### Per-pet sensors (3 per pet)
+### Per-pet entities
 
-Last measured weight, last visit duration, last visit timestamp.
-
-### Per-pet image (1 per pet)
-
-Avatar — the pet's profile photo (`pet_<pet_id>_avatar`), synced from the
-Popur app's pet profile on each cloud refresh. The photo is served through
-a pre-signed URL that the cloud re-signs on every refresh; HA re-fetches it
-automatically whenever the signature rotates. Pets without an uploaded
-photo keep an empty entity until one is added in the app.
+Last measured weight, last visit duration, last visit timestamp, and avatar (the
+profile photo from the Popur app). Pets without a photo have an empty image entity.
 
 ### Event entities
 

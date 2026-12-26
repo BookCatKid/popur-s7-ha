@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime
 from typing import override
+from urllib.parse import urlsplit
 
 from homeassistant.components.image import ImageEntity
 from homeassistant.core import HomeAssistant, callback
@@ -76,6 +78,8 @@ class PopurPetAvatarImage(PopurPetEntity, ImageEntity):
         super().__init__(coordinator, device, pet_id, via_device_id)
         ImageEntity.__init__(self, coordinator.hass, verify_ssl=True)
         self._attr_unique_id = f"pet_{pet_id}_avatar"
+        self._avatar_key: str | None = None
+        self._image_lock = asyncio.Lock()
         self._sync_avatar()
 
     @callback
@@ -85,22 +89,61 @@ class PopurPetAvatarImage(PopurPetEntity, ImageEntity):
         self._sync_avatar()
         super()._handle_coordinator_update()
 
-    def _sync_avatar(self) -> None:
-        """Update the signed image URL and invalidate the cache when it changes."""
-        pet = self.coordinator.data.pets.get(self.pet_id) if self.coordinator.data else None
-        if pet is not None:
-            self._attr_device_info["name"] = pet.name
+    @property
+    @override
+    def available(self) -> bool:
+        """Return whether the pet still exists."""
+        return super().available and (
+            self.coordinator.data is not None
+            and self.pet_id in self.coordinator.data.pets
+        )
 
-        display = pet.avatar_display if pet is not None else None
-        url = display if display and display.startswith(("http://", "https://")) else None
-        if url == self._attr_image_url:
+    @override
+    async def async_image(self) -> bytes | None:
+        """Fetch the current avatar, even when its profile changes mid-request."""
+        async with self._image_lock:
+            while True:
+                key = self._avatar_key
+                url = self.image_url
+                image = await super().async_image()
+                if key == self._avatar_key:
+                    if image is not None or url == self.image_url:
+                        return image
+                else:
+                    self._cached_image = None
+
+    def _sync_avatar(self) -> None:
+        """Refresh the signed URL but invalidate only when the photo changes."""
+        pet = self.coordinator.data.pets.get(self.pet_id) if self.coordinator.data else None
+        url = pet.avatar_display if pet else None
+        key = None
+        if url:
+            try:
+                parsed = urlsplit(url)
+            except ValueError:
+                url = None
+            else:
+                if parsed.scheme in ("http", "https") and parsed.netloc:
+                    # The app uploads each new photo under a unique storage path.
+                    key = pet.avatar or parsed._replace(query="", fragment="").geturl()
+                else:
+                    url = None
+
+        self._attr_image_url = url
+        if key == self._avatar_key:
             return
 
+        self._avatar_key = key
         self._cached_image = None
-        self._attr_image_url = url
-        if url is None:
+        if key is None:
             self._attr_image_last_updated = None
-        elif pet is not None and pet.gmt_modified:
-            self._attr_image_last_updated = datetime.fromtimestamp(pet.gmt_modified / 1000, UTC)
-        else:
-            self._attr_image_last_updated = dt_util.utcnow()
+            return
+
+        timestamp = (
+            datetime.fromtimestamp(pet.gmt_modified / 1000, UTC)
+            if pet.gmt_modified
+            else dt_util.utcnow()
+        )
+        self._attr_image_last_updated = (
+            dt_util.utcnow() if timestamp == self._attr_image_last_updated else timestamp
+        )

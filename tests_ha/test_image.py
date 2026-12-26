@@ -7,13 +7,15 @@ URL); rows below set it through ``Pet.from_json``.
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock
 
 import pytest
 import respx
 from homeassistant.components.image import async_get_image
-from homeassistant.const import STATE_UNKNOWN
+from homeassistant.components.image.entity import Image
+from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
@@ -35,6 +37,11 @@ SIGNED_URL = (
 NEW_SIGNED_URL = (
     "https://popur-cdn.example.com/pet/avatar_upload_abc123.jpg"
     "?X-Amz-Expires=3600&X-Amz-Signature=bbb"
+)
+NEW_AVATAR = "smart/user_res/az/pet/avatar_upload_def456.jpg"
+NEW_AVATAR_URL = (
+    "https://popur-cdn.example.com/pet/avatar_upload_def456.jpg"
+    "?X-Amz-Expires=3600&X-Amz-Signature=ccc"
 )
 
 
@@ -133,7 +140,7 @@ async def test_avatar_bytes_are_cached_and_refetched(
         first = respx.get(SIGNED_URL).respond(
             200, headers={"content-type": "image/jpeg"}, content=b"first"
         )
-        updated = respx.get(NEW_SIGNED_URL).respond(
+        updated = respx.get(NEW_AVATAR_URL).respond(
             200, headers={"content-type": "image/jpeg"}, content=b"updated"
         )
         assert (await async_get_image(hass, entity_id)).content == b"first"
@@ -141,6 +148,10 @@ async def test_avatar_bytes_are_cached_and_refetched(
         assert first.call_count == 1
 
         _set_profile(popur, avatar_display=NEW_SIGNED_URL, gmt_modified=BASE_TIME_MS)
+        await _slow_refresh(hass, coordinator)
+        assert (await async_get_image(hass, entity_id)).content == b"first"
+
+        _set_profile(popur, avatar_display=NEW_AVATAR_URL, gmt_modified=BASE_TIME_MS + 60_000)
         await _slow_refresh(hass, coordinator)
         assert (await async_get_image(hass, entity_id)).content == b"updated"
         assert updated.call_count == 1
@@ -158,11 +169,11 @@ async def test_changed_avatar_drops_the_cached_image(
     entity._cached_image = object()
 
     _set_profile(
-        popur, avatar_display=NEW_SIGNED_URL, gmt_modified=BASE_TIME_MS + 60_000
+        popur, avatar_display=NEW_AVATAR_URL, gmt_modified=BASE_TIME_MS + 60_000
     )
     await _slow_refresh(hass, coordinator)
 
-    assert entity.image_url == NEW_SIGNED_URL
+    assert entity.image_url == NEW_AVATAR_URL
     assert entity._cached_image is None
     # A new photo moves the state stamp to its profile timestamp.
     assert hass.states.get(_image_entity_id(hass)).state == (
@@ -173,8 +184,7 @@ async def test_changed_avatar_drops_the_cached_image(
 async def test_rotating_signature_keeps_the_timestamp(
     hass: HomeAssistant, popur: FakePopur, setup_entry
 ) -> None:
-    """The cloud re-signs the URL on every refresh: the bytes cache drops
-    (HA re-fetches) but the state stays at the photo's change time."""
+    """A refreshed signature changes the download URL but not the image."""
     coordinator = setup_entry.runtime_data.coordinator
     _set_profile(popur, avatar_display=SIGNED_URL, gmt_modified=BASE_TIME_MS)
     await _slow_refresh(hass, coordinator)
@@ -186,7 +196,7 @@ async def test_rotating_signature_keeps_the_timestamp(
     await _slow_refresh(hass, coordinator)
 
     assert entity.image_url == NEW_SIGNED_URL
-    assert entity._cached_image is None
+    assert entity._cached_image is not None
     assert hass.states.get(_image_entity_id(hass)).state == first
 
 
@@ -290,3 +300,84 @@ async def test_two_boxes_keep_one_entity_per_pet(
     entity_id = _image_entity_id(hass)
     assert entity_id is not None
     assert hass.states.async_entity_ids("image") == [entity_id]
+
+async def test_rotating_signature_without_modified_timestamp(
+    hass: HomeAssistant, popur: FakePopur, setup_entry
+) -> None:
+    coordinator = setup_entry.runtime_data.coordinator
+    _set_profile(popur, avatar=RELATIVE_AVATAR, avatar_display=SIGNED_URL)
+    await _slow_refresh(hass, coordinator)
+    entity = _image_entity(hass)
+    initial = entity.image_last_updated
+
+    _set_profile(popur, avatar=RELATIVE_AVATAR, avatar_display=NEW_SIGNED_URL)
+    await _slow_refresh(hass, coordinator)
+    assert entity.image_last_updated == initial
+    assert entity.image_url == NEW_SIGNED_URL
+
+
+async def test_profile_edit_does_not_invalidate_the_image(
+    hass: HomeAssistant, popur: FakePopur, setup_entry
+) -> None:
+    coordinator = setup_entry.runtime_data.coordinator
+    _set_profile(popur, avatar=RELATIVE_AVATAR, avatar_display=SIGNED_URL, gmt_modified=BASE_TIME_MS)
+    await _slow_refresh(hass, coordinator)
+    entity = _image_entity(hass)
+    initial = entity.image_last_updated
+    entity._cached_image = Image("image/jpeg", b"avatar")
+
+    _set_profile(
+        popur, avatar=RELATIVE_AVATAR, avatar_display=NEW_SIGNED_URL,
+        gmt_modified=BASE_TIME_MS + 60_000,
+    )
+    await _slow_refresh(hass, coordinator)
+    assert await entity.async_image() == b"avatar"
+    assert entity.image_last_updated == initial
+
+
+async def test_old_fetch_cannot_overwrite_updated_avatar(
+    hass: HomeAssistant, popur: FakePopur, setup_entry, monkeypatch
+) -> None:
+    coordinator = setup_entry.runtime_data.coordinator
+    _set_profile(popur, avatar=RELATIVE_AVATAR, avatar_display=SIGNED_URL, gmt_modified=BASE_TIME_MS)
+    await _slow_refresh(hass, coordinator)
+    entity = _image_entity(hass)
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def fetch(url):
+        if url == SIGNED_URL:
+            started.set()
+            await release.wait()
+            return Image("image/jpeg", b"old")
+        assert url == NEW_AVATAR_URL
+        return Image("image/jpeg", b"new")
+
+    monkeypatch.setattr(entity, "_async_load_image_from_url", fetch)
+    pending = asyncio.create_task(entity.async_image())
+    await started.wait()
+    _set_profile(popur, avatar=NEW_AVATAR, avatar_display=NEW_AVATAR_URL, gmt_modified=BASE_TIME_MS + 60_000)
+    await _slow_refresh(hass, coordinator)
+    release.set()
+
+    assert await pending == b"new"
+    assert await entity.async_image() == b"new"
+
+
+async def test_removed_pet_becomes_unavailable_and_can_return(
+    hass: HomeAssistant, popur: FakePopur, setup_entry
+) -> None:
+    coordinator = setup_entry.runtime_data.coordinator
+    _set_profile(popur, avatar=RELATIVE_AVATAR, avatar_display=SIGNED_URL)
+    await _slow_refresh(hass, coordinator)
+    entity_id = _image_entity_id(hass)
+
+    popur.pets = []
+    await _slow_refresh(hass, coordinator)
+    assert hass.states.get(entity_id).state == STATE_UNAVAILABLE
+    assert _image_entity(hass).image_url is None
+
+    _set_profile(popur, avatar=RELATIVE_AVATAR, avatar_display=NEW_SIGNED_URL)
+    await _slow_refresh(hass, coordinator)
+    assert _image_entity_id(hass) == entity_id
+    assert _image_entity(hass).available
