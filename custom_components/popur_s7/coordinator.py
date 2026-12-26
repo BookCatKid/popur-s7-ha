@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.dispatcher import (
     async_dispatcher_connect,
     async_dispatcher_send,
@@ -289,6 +290,18 @@ class PopurCoordinator(DataUpdateCoordinator[PopurRuntimeData]):
         except Exception as err:  # noqa: BLE001 — pets are auxiliary; never fail the refresh
             _LOGGER.debug("pet data refresh failed: %s", err)
 
+    def _sync_pet_names(self, pets: Collection[Pet]) -> None:
+        """Update registered pet names, leaving Home Assistant overrides intact."""
+        assert self.config_entry is not None
+        registry = dr.async_get(self.hass)
+        for pet in pets:
+            device = registry.async_get_device_by_identifier(
+                (DOMAIN, f"pet_{pet.pet_id}"), self.config_entry.entry_id
+            )
+            name = pet.name or "Pet"
+            if device is not None and device.name != name:
+                registry.async_update_device(device.id, name=name)
+
     async def _refresh_pet_data(self, data: PopurRuntimeData) -> int:
         """Fetch latest pet profiles + records into ``data``.
 
@@ -300,6 +313,7 @@ class PopurCoordinator(DataUpdateCoordinator[PopurRuntimeData]):
             for pet in await self.account.pets(self.home_id):
                 pets[pet.pet_id] = pet
             data.pets = pets
+            self._sync_pet_names(pets.values())
             # Visits held for a pet that left the household will never be
             # claimed by an entity.
             for pet_id in [p for p in self._pending_visits if p not in pets]:
