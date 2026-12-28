@@ -22,7 +22,11 @@
     "flow_title": "Popur S7",
     "error": {
       "cannot_connect": "Failed to connect",
-      "invalid_auth": "Invalid authentication"
+      "cloud_error": "Popur returned an error during sign-in.",
+      "login_code": "Popur sign-in failed ({code})",
+      "login_error": "{message}",
+      "login_error_with_code": "{message} ({code})",
+      "invalid_auth": "Popur rejected the sign-in."
     },
     "abort": {
       "unique_id_mismatch": "The authenticated account does not match the existing account",

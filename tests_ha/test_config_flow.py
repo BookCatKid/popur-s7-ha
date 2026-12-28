@@ -1,10 +1,11 @@
 """Test the Popur reauthentication flow."""
 
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from homeassistant.config_entries import SOURCE_REAUTH
+from homeassistant.config_entries import SOURCE_REAUTH, SOURCE_USER
 from homeassistant.const import CONF_EMAIL, CONF_PASSWORD
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
@@ -75,7 +76,10 @@ async def test_reauth_success(hass: HomeAssistant, entry: MockConfigEntry, login
 
 @pytest.mark.parametrize(
     ("exception", "error"),
-    [(MobileAuthenticationError("rejected"), "invalid_auth"), (OSError("offline"), "cannot_connect")],
+    [
+        (MobileAuthenticationError("rejected"), "invalid_auth"),
+        (OSError("offline"), "cannot_connect"),
+    ],
 )
 async def test_reauth_error(hass: HomeAssistant, entry: MockConfigEntry, login, exception, error):
     authenticate, _ = login
@@ -114,3 +118,78 @@ async def test_reauth_account_mismatch(hass: HomeAssistant, entry: MockConfigEnt
     assert result["reason"] == "unique_id_mismatch"
     assert entry.data == DATA
     reload.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        ("USER_PASSWD_WRONG", "USER_PASSWD_WRONG"),
+        ("login.limited-2", "login.limited-2"),
+        (105, "105"),
+        (None, "UNKNOWN"),
+        ("LOGIN_example-password", "REDACTED"),
+        ("LOGIN_" + EMAIL, "REDACTED"),
+    ],
+)
+async def test_setup_login_rejection(hass: HomeAssistant, caplog, code, expected):
+    """Parse a failed login response and log the cloud reason without credentials."""
+    response = json.dumps(
+        {"success": False, "errorCode": code, "errorMsg": "Incorrect account or password"}
+    ).encode()
+    with (
+        patch("pypopur.mobile._stdlib_post_form", return_value=(200, {}, response)),
+        patch("pypopur.mobile.PopurAccount._login_token", return_value={"token": "fake"}),
+        patch("pypopur.mobile._rsa_encrypt_password", return_value="synthetic"),
+    ):
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN,
+            context={"source": SOURCE_USER},
+            data={CONF_EMAIL: EMAIL, CONF_PASSWORD: "example-password"},
+        )
+    placeholders = {"message": "Incorrect account or password"}
+    if expected in ("UNKNOWN", "REDACTED"):
+        assert result["errors"] == {"base": "login_error"}
+    else:
+        assert result["errors"] == {"base": "login_error_with_code"}
+        placeholders["code"] = expected
+    assert result["description_placeholders"] == placeholders
+    assert f"thing.m.user.email.password.login (code {expected!r})" in caplog.text
+    assert EMAIL not in caplog.text
+    assert "example-password" not in caplog.text
+    assert "Incorrect account or password" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "message", [f"Rejected {EMAIL}", "Rejected new-password", "Unknown mobile API error"]
+)
+async def test_reauth_token_rejection(hass: HomeAssistant, entry, caplog, message):
+    response = json.dumps(
+        {"success": False, "errorCode": "USER_PASSWD_WRONG", "errorMsg": message}
+    ).encode()
+    result = await start_reauth(hass, entry)
+    with patch("pypopur.mobile._stdlib_post_form", return_value=(200, {}, response)):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_PASSWORD: "new-password"}
+        )
+    assert result["errors"] == {"base": "login_code"}
+    assert result["description_placeholders"]["code"] == "USER_PASSWD_WRONG"
+    assert "thing.m.user.username.token.get (code 'USER_PASSWD_WRONG')" in caplog.text
+    assert "message" not in result["description_placeholders"]
+    if message.startswith("Rejected"):
+        assert "REDACTED" in caplog.text
+    assert EMAIL not in caplog.text
+    assert "new-password" not in caplog.text
+    assert entry.data == DATA
+
+
+async def test_reauth_shows_cloud_message(hass: HomeAssistant, entry):
+    result = await start_reauth(hass, entry)
+    response = b'{"success":false,"errorCode":"105","errorMsg":"Please try again later"}'
+    with patch("pypopur.mobile._stdlib_post_form", return_value=(200, {}, response)):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_PASSWORD: "new-password"}
+        )
+    assert result["errors"] == {"base": "login_error_with_code"}
+    assert result["description_placeholders"]["code"] == "105"
+    assert result["description_placeholders"]["email"] == EMAIL
+    assert result["description_placeholders"]["message"] == "Please try again later"

@@ -14,6 +14,7 @@ from homeassistant.const import CONF_EMAIL, CONF_PASSWORD
 from homeassistant.helpers import config_validation as cv
 
 from pypopur.mobile import (
+    MobileApiError,
     MobileAppProfile,
     MobileAuthenticationError,
     PopurAccount,
@@ -36,6 +37,38 @@ STEP_USER_SCHEMA = vol.Schema(
         vol.Optional(CONF_INSTALL_ID): cv.string,
     }
 )
+
+
+def _login_error(
+    err: MobileAuthenticationError | MobileApiError, password: str, placeholders: dict[str, str]
+) -> str:
+    """Use pypopur's parsed response, including errors wrapped by account.login."""
+    api_error = err.__cause__ if isinstance(err, MobileAuthenticationError) else err
+    if not isinstance(api_error, MobileApiError):
+        return "invalid_auth"
+
+    def redact(value: str) -> str:
+        if "@" in value or (password and password in value):
+            return "REDACTED"
+        return value
+
+    code = redact(api_error.code)
+    message = redact(api_error.message)
+    _LOGGER.warning(
+        "Popur rejected %s (code %r): %r",
+        api_error.action,
+        code,
+        message,
+    )
+
+    if code not in ("REDACTED", "UNKNOWN"):
+        placeholders["code"] = code
+    if message not in ("REDACTED", "Unknown mobile API error"):
+        placeholders["message"] = message
+        return "login_error_with_code" if "code" in placeholders else "login_error"
+    if "code" in placeholders:
+        return "login_code"
+    return "invalid_auth" if isinstance(err, MobileAuthenticationError) else "cloud_error"
 
 
 class PopurConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -72,6 +105,7 @@ class PopurConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
+        placeholders: dict[str, str] = {}
         errors: dict[str, str] = {}
         if user_input is not None:
             email = user_input[CONF_EMAIL].strip()
@@ -84,8 +118,8 @@ class PopurConfigFlow(ConfigFlow, domain=DOMAIN):
             account = PopurAccount(api)
             try:
                 session = await account.login(email, password)
-            except MobileAuthenticationError:
-                errors["base"] = "invalid_auth"
+            except (MobileAuthenticationError, MobileApiError) as err:
+                errors["base"] = _login_error(err, password, placeholders)
             except Exception:
                 _LOGGER.exception("Popur login failed")
                 errors["base"] = "cannot_connect"
@@ -108,6 +142,7 @@ class PopurConfigFlow(ConfigFlow, domain=DOMAIN):
             data_schema=self.add_suggested_values_to_schema(
                 STEP_USER_SCHEMA, {CONF_HOST: self._discovered_host}
             ),
+            description_placeholders=placeholders,
             errors=errors,
         )
 
@@ -123,6 +158,7 @@ class PopurConfigFlow(ConfigFlow, domain=DOMAIN):
         """Validate a new password for the existing Popur account."""
         entry = self._get_reauth_entry()
         email = entry.data[CONF_EMAIL]
+        placeholders = {"email": email}
         errors: dict[str, str] = {}
         if user_input is not None:
             password = user_input[CONF_PASSWORD]
@@ -133,8 +169,8 @@ class PopurConfigFlow(ConfigFlow, domain=DOMAIN):
             account = PopurAccount(api)
             try:
                 session = await account.login(email, password)
-            except MobileAuthenticationError:
-                errors["base"] = "invalid_auth"
+            except (MobileAuthenticationError, MobileApiError) as err:
+                errors["base"] = _login_error(err, password, placeholders)
             except Exception:
                 _LOGGER.exception("Popur login failed")
                 errors["base"] = "cannot_connect"
@@ -148,6 +184,6 @@ class PopurConfigFlow(ConfigFlow, domain=DOMAIN):
         return self.async_show_form(
             step_id="reauth_confirm",
             data_schema=vol.Schema({vol.Required(CONF_PASSWORD): cv.string}),
-            description_placeholders={"email": email},
+            description_placeholders=placeholders,
             errors=errors,
         )
